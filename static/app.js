@@ -92,6 +92,8 @@ function goaliePlanFromWorkflow(team,goalies){
       change_period:saved.change_period===null||saved.change_period===undefined?null:Number(saved.change_period),
       partial_start:!!saved.partial_start,
       partial_end:!!saved.partial_end,
+      goal_timing:!!saved.goal_timing,
+      shots_faced:saved.shots_faced,
     });
   }
   return {team,stints,basis:step.goalie_plan_basis||'verified GameSheet Assistant goalie order',verified:!!step.goalie_plan_basis};
@@ -160,6 +162,7 @@ function resolvedGoaliePlan(team,game,shots,goals,goalies,periods){
   // browser data did not carry this marker, so it still goes through the
   // inference path below and can be repaired.
   if(workflowPlan?.verified)return workflowPlan;
+  if((state.data?.workflow||[]).some(step=>step.team===team&&step.goalie_plan_needs_review))return null;
   return inferGoaliePlan(team,game,shots,goals,goalies,periods,goalieNumberFromWorkflowStarter(team))||workflowPlan;
 }
 function penaltyRelease(penalty,goals,length,periods=[],periodLengths=[]){
@@ -287,6 +290,10 @@ function buildWebFillPayload(){
   for(const plan of plans){
     const opponentShots=numericPeriodShots(plan.team===game.away_team?shots.home:shots.away,periodCount);
     for(const stint of plan.stints)goalieShotRows.push({team:plan.team,goalie:`#${stint.goalie.number} ${stint.goalie.name}`,periods:opponentShots.map((value,i)=>{
+      if(stint.goal_timing&&i===stint.change_period){
+        const otherShots=opponentShots.reduce((sum,shots,j)=>sum+(j!==i&&j>=stint.start&&j<stint.end?shots:0),0);
+        return stint.shots_faced-otherShots;
+      }
       if(stint.partial_start)return i>stint.start&&i<stint.end?value:0;
       return i>=stint.start&&i<stint.end?value:0;
     })});
@@ -359,7 +366,7 @@ function buildWebFillPayload(){
     format:'gamesheet-assistant-web-fill',version:1,source_url,
     game:{away_team:game.away_team,home_team:game.home_team,away_score:Number(game.away_score),home_score:Number(game.home_score),date:game.date},
     periods:shots.periods,
-    goals:goals.map(g=>{const defending=g.team===game.away_team?game.home_team:game.away_team;const plan=plans.find(item=>item.team===defending);const periodIndex=(shots.periods||[]).findIndex(period=>periodKey(period)===periodKey(g.period));const goalClock=clockSeconds(g.remaining);const stint=plan?.stints.find(item=>periodIndex>=item.start&&periodIndex<item.end&&(!item.partial_end||periodIndex!==item.change_period||goalClock>clockSeconds(item.end_time))&&(!item.partial_start||periodIndex!==item.change_period||goalClock<=clockSeconds(item.start_time)));return {team:g.team,period:g.period,time:g.remaining,player:g.scorer,assists:g.assists||[],strength:g.strength,goalie:stint?`#${stint.goalie.number} ${stint.goalie.name}`:''};}),
+    goals:goals.map(g=>{const defending=g.team===game.away_team?game.home_team:game.away_team;const plan=plans.find(item=>item.team===defending);const periodIndex=(shots.periods||[]).findIndex(period=>periodKey(period)===periodKey(g.period));const goalClock=clockSeconds(g.remaining);const stint=plan?.stints.find(item=>periodIndex>=item.start&&periodIndex<item.end&&(!item.partial_end||periodIndex!==item.change_period||(goalClock>clockSeconds(item.end_time)||(item.goal_timing&&goalClock===clockSeconds(item.end_time))))&&(!item.partial_start||periodIndex!==item.change_period||(goalClock<clockSeconds(item.start_time)||(!item.goal_timing&&goalClock===clockSeconds(item.start_time)))));return {team:g.team,period:g.period,time:g.remaining,player:g.scorer,assists:g.assists||[],strength:g.strength,goalie:stint?`#${stint.goalie.number} ${stint.goalie.name}`:''};}),
     penalties:webPenaltyRows,
     goalie_shots:goalieShotRows,
     goalie_shifts:goalieShifts,

@@ -241,7 +241,7 @@ def _resolved_period_shots(values: list, period_count: int) -> list[int] | None:
     return period_values if all(value is not None for value in period_values) else None
 
 
-def _partial_period_goalie_plan(played: list[dict], opponent_shots: list[int], period_lengths: list[int]) -> list[dict] | None:
+def _partial_period_goalie_plan(played: list[dict], opponent_shots: list[int], period_lengths: list[int], goal_events=None) -> list[dict] | None:
     """Infer a two-goalie, mid-period change from exact minutes and shot totals.
 
     SportsEngine reports total goalie minutes but not the change clock. When the
@@ -258,6 +258,18 @@ def _partial_period_goalie_plan(played: list[dict], opponent_shots: list[int], p
     if durations[0] == durations[1] or sum(durations) != total_length:
         return None
 
+    if goal_events is not None:
+        candidates = []
+        for pair in (ordered, ordered[::-1]):
+            cutoff = _seconds(pair[0]["minutes"])
+            ga = [_stat_int(g.get("goals_against")) for g in pair]
+            counts = [sum(t <= cutoff for _, t in goal_events), sum(t > cutoff for _, t in goal_events)]
+            if ga == counts:
+                candidates.append(pair)
+        if len(candidates) != 1:
+            return None
+        ordered = candidates[0]
+        durations = [_seconds(g["minutes"]) for g in ordered]
     starter_elapsed = durations[0]
     change_period = 0
     elapsed_in_period = starter_elapsed
@@ -271,7 +283,19 @@ def _partial_period_goalie_plan(played: list[dict], opponent_shots: list[int], p
     change_remaining = period_lengths[change_period] - elapsed_in_period
     starter_expected = sum(opponent_shots[:change_period + 1])
     replacement_expected = sum(opponent_shots[change_period + 1:])
-    if (_goalie_shots_faced(ordered[0]) != starter_expected
+    if goal_events is not None:
+        starter_expected, replacement_expected = map(_goalie_shots_faced, ordered)
+        if (starter_expected is None or replacement_expected is None
+                or starter_expected + replacement_expected != sum(opponent_shots)
+                or starter_expected < sum(opponent_shots[:change_period])
+                or replacement_expected < sum(opponent_shots[change_period + 1:])):
+            return None
+        before = sum(p == change_period and t <= starter_elapsed for p, t in goal_events)
+        after = sum(p == change_period and t > starter_elapsed for p, t in goal_events)
+        if (starter_expected - sum(opponent_shots[:change_period]) < before
+                or replacement_expected - sum(opponent_shots[change_period + 1:]) < after):
+            return None
+    elif (_goalie_shots_faced(ordered[0]) != starter_expected
             or _goalie_shots_faced(ordered[1]) != replacement_expected):
         return None
 
@@ -286,6 +310,7 @@ def _partial_period_goalie_plan(played: list[dict], opponent_shots: list[int], p
             "shots_faced": starter_expected,
             "matched_shots": starter_expected,
             "partial_end": True,
+            "goal_timing": goal_events is not None,
         },
         {
             "goalie": ordered[1],
@@ -297,6 +322,7 @@ def _partial_period_goalie_plan(played: list[dict], opponent_shots: list[int], p
             "shots_faced": replacement_expected,
             "matched_shots": replacement_expected,
             "partial_start": True,
+            "after_goal": goal_events is not None and (change_period, starter_elapsed) in goal_events,
         },
     ]
 
@@ -381,9 +407,22 @@ def _infer_goalie_plans(game: dict, shots: dict, goals: list[dict], goalies: lis
                     selected = listed_matches[0]
                     basis = "validated SportsEngine goalie order"
         if not selected:
-            selected = _partial_period_goalie_plan(played, opponent_shots, period_lengths)
+            opponent_goals = [g for g in goals if g.get("team") == opponent]
+            timed = []
+            for goal in opponent_goals:
+                index = next((i for i, period in enumerate(periods) if _same_period(goal.get("period", ""), period)), None)
+                elapsed = _seconds(goal.get("elapsed", ""))
+                if index is None or not 0 <= elapsed <= period_lengths[index] or "empty net" in goal.get("strength", "").lower():
+                    break
+                timed.append((index, sum(period_lengths[:index]) + elapsed))
+            if opponent_goals and len(timed) == len(opponent_goals):
+                selected = _partial_period_goalie_plan(played, opponent_shots, period_lengths, timed)
+            elif not opponent_goals:
+                selected = _partial_period_goalie_plan(played, opponent_shots, period_lengths)
             if selected:
-                basis = "partial-period minutes and shots identify the starter and exact change clock"
+                basis = ("goal timing, goals against, minutes and shots identify the starter and change clock"
+                         if selected[0].get("goal_timing") else
+                         "partial-period minutes and shots identify the starter and exact change clock")
         if selected:
             plans[team] = {
                 "stints": selected,
@@ -432,6 +471,9 @@ def _goalie_steps(game: dict, goalies: list[dict], goalie_plans: dict[str, dict]
                     f"{starter_stint['end_time']} remaining. {starter_stint['shots_faced']} shots faced "
                     f"matches all {plan['opponent']} shots through that change period."
                 )
+                if starter_stint.get("goal_timing"):
+                    why = (f"Why: {starter['minutes']} covers {coverage_text}, placing the change at "
+                           f"{starter_stint['end_time']} remaining. The goal times match both goalies' goals-against totals.")
             else:
                 why = (
                     f"Why: {starter['minutes']} exactly covers {period_text}, and "
@@ -486,12 +528,16 @@ def _goalie_steps(game: dict, goalies: list[dict], goalie_plans: dict[str, dict]
                     "change_period": stint.get("change_period"),
                     "partial_start": bool(stint.get("partial_start")),
                     "partial_end": bool(stint.get("partial_end")),
+                    "goal_timing": bool(starter_stint.get("goal_timing")),
+                    "shots_faced": stint["shots_faced"],
                 }
                 for stint in plan["stints"]
             ]
             step["goalie_plan_basis"] = plan["basis"]
         elif len(played) == 1:
             step["starter_number"] = str(played[0]["number"])
+        elif len(played) > 1:
+            step["goalie_plan_needs_review"] = True
         steps.append(step)
     return steps
 
@@ -512,6 +558,8 @@ def _goalie_change_steps(goalie_plans: dict[str, dict], period: str) -> list[dic
                 if at_period_start else
                 f"⚠ CHANGE GOALIE AT {start_time} REMAINING IN {_period_label(period).upper()}\n\n"
             )
+            if stint.get("after_goal"):
+                instruction = f"⚠ CHANGE GOALIE AFTER THE GOAL AT {start_time} REMAINING IN {_period_label(period).upper()}\n\n"
             steps.append({
                 "title": f"GOALIE CHANGE — {_period_label(period).upper()}" + ("" if at_period_start else f" — {start_time}"),
                 "kind": "goalie-change",

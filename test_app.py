@@ -6,6 +6,13 @@ os.environ.setdefault("SECRET_KEY", "test-secret")
 import app as app_module
 
 
+def test_legacy_game_url_normalizes_without_changing_bare_ids():
+    url = "https://www.legacy.hockey/game/show/44770965?subseason=123"
+    assert app_module.normalize_game_input(url) == url
+    assert app_module.normalize_game_input(url.replace("www.", "")) == url
+    assert app_module.normalize_game_input("45706626") == "https://stats.mngirlshockeyhub.com/game/show/45706626"
+
+
 def test_health_is_public():
     client = app_module.app.test_client()
     response = client.get("/health")

@@ -43,6 +43,7 @@ SPORTSENGINE_HOSTS = {
     "www.mngirlshockeyhub.com",
     "mngirlshockeyhub.com",
 }
+LEGACY_GAME_HOSTS = {"legacy.hockey", "www.legacy.hockey"}
 GAME_ID_RE = re.compile(r"^\d{6,12}$")
 ROSTER_ID_RE = re.compile(r"^\d{6,12}$")
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "").strip()
@@ -67,8 +68,13 @@ def normalize_game_input(value: str) -> str:
     if GAME_ID_RE.fullmatch(value):
         return f"https://stats.mngirlshockeyhub.com/game/show/{value}"
     parsed = urlparse(value)
+    if parsed.hostname in LEGACY_GAME_HOSTS:
+        if (parsed.scheme not in {"http", "https"} or parsed.netloc.lower() not in LEGACY_GAME_HOSTS
+                or not re.fullmatch(r"/game/show/\d{6,12}/?", parsed.path)):
+            raise ValueError("Enter a Legacy Hockey box-score URL.")
+        return parsed._replace(scheme="https", netloc="www.legacy.hockey", fragment="").geturl()
     if parsed.scheme not in {"http", "https"} or parsed.hostname not in SPORTSENGINE_HOSTS:
-        raise ValueError("Enter a MN Girls Hockey Hub SportsEngine game URL or numeric game ID.")
+        raise ValueError("Enter a MN Girls Hockey Hub or Legacy Hockey game URL, or a MN Girls Hockey Hub game ID.")
     if "/game/show/" not in parsed.path:
         raise ValueError("The URL must be a SportsEngine game page.")
     return value

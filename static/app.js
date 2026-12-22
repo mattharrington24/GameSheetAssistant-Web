@@ -574,3 +574,29 @@ $('sendWebFill').addEventListener('click',()=>{
   timer=setTimeout(()=>{window.removeEventListener('message',listener);showToast('Web Helper not responding — install beta or use Copy Web Fill Data');},4000);
   window.postMessage({type:'GS_HELPER_SEND',requestId,payload:buildWebFillPayload()},location.origin);
 });
+
+// Sequential batch preparation reuses the existing payload builder and never saves a game.
+function queuePayload(payload){return new Promise((resolve,reject)=>{
+ const requestId=crypto.randomUUID();
+ const listener=event=>{if(event.source!==window||event.origin!==location.origin||event.data?.type!=='GS_HELPER_ACK'||event.data.requestId!==requestId)return;cleanup();event.data.ok?resolve():reject(Error('Helper rejected game'));};
+ const cleanup=()=>{clearTimeout(timer);window.removeEventListener('message',listener);};
+ const timer=setTimeout(()=>{cleanup();reject(Error('Helper did not respond'));},5000);
+ window.addEventListener('message',listener);window.postMessage({type:'GS_HELPER_SEND',requestId,payload},location.origin);
+});}
+function localDate(value){const d=new Date(value);return Number.isFinite(d.getTime())?`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`:'';}
+$('quickQueue').onclick=async()=>{
+ const urls=[...new Set($('quickLinks').value.split(/\s+/).filter(Boolean))];
+ if(!urls.length||urls.length>100){$('quickReport').textContent='Enter 1–100 game links.';return;}
+ const original=state.data;const date=$('quickDate').value;const lines=[];
+ $('quickQueue').disabled=true;$('importButton').disabled=true;$('pplImportButton').disabled=true;
+ try{for(const url of urls){$('quickReport').textContent=[...lines,`Importing ${url}…`].join('\n');
+ try{const r=await fetch('/api/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url})});const result=await r.json();if(!r.ok||!result.ok)throw Error(result.error||'Import failed');
+ const g=result.data.game;const label=`${g.away_team} vs ${g.home_team}`;
+ if(date&&localDate(g.date)!==date){lines.push(`Skipped (date mismatch): ${label}`);continue;}
+ if(!Number.isFinite(Number(g.away_score))||!Number.isFinite(Number(g.home_score))||g.away_score===''||g.home_score==='')throw Error('Missing score');
+ let payload;try{state.data=result.data;payload=buildWebFillPayload();}finally{state.data=original;}
+ await queuePayload(payload);lines.push(`Queued: ${label}${payload.warnings.length?' (review warnings)':''}`);
+ }catch(err){lines.push(`Failed ${url}: ${err.message}`);}
+ }}finally{$('quickReport').textContent=lines.join('\n');$('quickQueue').disabled=false;$('importButton').disabled=false;$('pplImportButton').disabled=false;}
+};
+try{const incoming=new URLSearchParams(location.hash.slice(1)).get('games');if(incoming){const links=JSON.parse(incoming);if(Array.isArray(links)&&links.length<=100){$('quickLinks').value=links.join('\n');history.replaceState(null,'',location.pathname+location.search);$('quickLinks').scrollIntoView();}}}catch{}

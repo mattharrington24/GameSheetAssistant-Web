@@ -33,6 +33,9 @@
         <label for="gameInput">Hockey Hub URL or ID, or Legacy Hockey URL</label>
         <input id="gameInput" type="text" placeholder="Example: 29033388" autocomplete="off">
         <button id="importButton" class="primary full-width">Import Game</button>
+        <label for="quickDate">Batch date (optional)</label><input id="quickDate" type="date">
+        <label for="quickLinks">Box score links (one per line)</label><textarea id="quickLinks" rows="4"></textarea>
+        <button id="quickQueue" class="primary full-width" type="button">Import &amp; Queue Games</button><pre id="quickReport" style="white-space:pre-wrap"></pre>
         <div id="errorBox" class="error hidden"></div>
       </div>
 

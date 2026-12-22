@@ -559,3 +559,18 @@ $('compactModeToggle').addEventListener('change',e=>{prefs.compact=e.target.chec
 $('themeToggle').addEventListener('click',()=>{prefs.theme=prefs.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=prefs.theme;savePrefs();});
 document.addEventListener('keydown',e=>{if(!state.data||['INPUT','TEXTAREA'].includes(document.activeElement.tagName))return;if(e.key==='ArrowLeft')changeWorkflow(-1);if(e.key==='ArrowRight')changeWorkflow(1);});
 restorePrefs();restoreState();
+
+// Explicit transfer to the installed beta helper via its isolated content script.
+$('sendWebFill').addEventListener('click',()=>{
+  if(!state.data)return;
+  const requestId=crypto.randomUUID();
+  let timer;
+  const listener=event=>{
+    if(event.source!==window||event.origin!==location.origin||event.data?.type!=='GS_HELPER_ACK'||event.data.requestId!==requestId)return;
+    clearTimeout(timer);window.removeEventListener('message',listener);
+    showToast(event.data.ok?'Game sent to Web Helper queue':'Transfer failed — use Copy Web Fill Data');
+  };
+  window.addEventListener('message',listener);
+  timer=setTimeout(()=>{window.removeEventListener('message',listener);showToast('Web Helper not responding — install beta or use Copy Web Fill Data');},4000);
+  window.postMessage({type:'GS_HELPER_SEND',requestId,payload:buildWebFillPayload()},location.origin);
+});
